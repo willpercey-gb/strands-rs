@@ -3,6 +3,37 @@ use std::process::{Command, Stdio};
 
 use crate::cargo_target_candidates;
 
+/// `claude`, spawned so it cannot open a console window of its own.
+///
+/// A release build of a Tauri app is GUI-subsystem on Windows, and starting a
+/// console program from one the ordinary way makes Windows allocate a console
+/// for the child. That console flashes on screen, and with no usable stdin
+/// behind it the child can stall rather than return.
+///
+/// Measured from a GUI process running `claude mcp list`: inheriting stdin
+/// returns in 1.0s but flashes a console, a null stdin hangs outright, and
+/// CREATE_NO_WINDOW returns in 0.8s with no window. Before this, `claude mcp
+/// add` never returned from a release build and no server was ever
+/// registered, in packaged and unpackaged builds alike, with nothing logged
+/// on either side.
+///
+/// A no-op on every other platform.
+fn claude() -> Command {
+    // Only Windows mutates it. Kept conditional rather than a blanket allow,
+    // so that dropping the mutation on Windows still warns there.
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut cmd = Command::new("claude");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW. Hardcoded rather than taken from a crate so this
+        // stays dependency-free.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Search for the `strands-claude-mcp-shim` binary in the usual places.
 ///
 /// Order:
@@ -40,6 +71,10 @@ pub fn find_shim_binary() -> Result<PathBuf, String> {
         }
     }
 
+    // Unix only: Windows has no `sh`, so this would either fail on every call
+    // or, where Git Bash is installed, start a second console process to ask a
+    // POSIX shell about a Windows path.
+    #[cfg(unix)]
     if let Ok(out) = Command::new("sh")
         .args(["-lc", &format!("command -v {bin_name}")])
         .output()
@@ -71,11 +106,11 @@ pub fn install(name: &str, port: u16) -> Result<String, String> {
     let shim_str = shim.to_string_lossy().to_string();
 
     // Remove any prior registration; ignore failure (server may not exist yet).
-    let _ = Command::new("claude")
+    let _ = claude()
         .args(["mcp", "remove", name, "-s", "user"])
         .output();
 
-    let out = Command::new("claude")
+    let out = claude()
         .args([
             "mcp",
             "add",
@@ -114,7 +149,7 @@ pub fn uninstall(name: &str) {
     let running: Vec<_> = ["user", "local"]
         .into_iter()
         .filter_map(|scope| {
-            Command::new("claude")
+            claude()
                 .args(["mcp", "remove", name, "-s", scope])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
