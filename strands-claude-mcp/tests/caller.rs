@@ -211,8 +211,11 @@ fn the_shim_reports_the_directory_it_was_launched_in() {
         .unwrap_or_else(|| panic!("expected a text content block, got: {line}"));
     let seen: Value = serde_json::from_str(text).expect("tool content should be JSON");
 
+    // Compared as canonical paths: on Windows `canonicalize` returns the
+    // verbatim form (`\\?\C:\...`) while the shim reports the plain path the
+    // process was given, which is the form callers compare against.
     assert_eq!(
-        seen["cwd"].as_str().map(std::path::PathBuf::from),
+        seen["cwd"].as_str().map(|p| std::path::Path::new(p).canonicalize().unwrap()),
         Some(launch_dir),
         "the shim must report where it was launched, not where the host runs",
     );
