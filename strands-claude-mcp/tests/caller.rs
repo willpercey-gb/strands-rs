@@ -194,7 +194,8 @@ fn the_shim_reports_the_directory_it_was_launched_in() {
         .spawn()
         .expect("shim binary should run");
 
-    let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo_caller","arguments":{}}}"#;
+    // A stateless-revision call: the version rides on the request.
+    let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo_caller","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
     let mut stdin = child.stdin.take().unwrap();
     writeln!(stdin, "{request}").unwrap();
     stdin.flush().unwrap();
