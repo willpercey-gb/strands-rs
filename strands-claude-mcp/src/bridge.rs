@@ -6,7 +6,7 @@ use strands_core::tool::Tool;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
-use crate::{port_for, BridgeRequest, ToolRegistry};
+use crate::{port_for, BridgeRequest, SkillDoc, ToolRegistry};
 
 /// In-process TCP bridge that exposes a set of strands `Tool`s to the
 /// [`mod@crate::install`]-registered shim binary.
@@ -18,6 +18,7 @@ pub struct Bridge {
     port: u16,
     registry: ToolRegistry,
     instructions: Option<Arc<str>>,
+    skills: Arc<[SkillDoc]>,
 }
 
 impl Bridge {
@@ -39,6 +40,11 @@ impl Bridge {
     /// The tools this bridge exposes.
     pub fn registry(&self) -> &ToolRegistry {
         &self.registry
+    }
+
+    /// The skills this bridge serves.
+    pub fn skills(&self) -> &[SkillDoc] {
+        &self.skills
     }
 
     /// Spawn the listener and return immediately.
@@ -100,8 +106,9 @@ impl Bridge {
             tracing::debug!("strands-claude-mcp bridge: connection from {peer}");
             let registry = self.registry.clone();
             let instructions = self.instructions.clone();
+            let skills = self.skills.clone();
             tokio::spawn(async move {
-                if let Err(e) = handle_connection(stream, registry, instructions).await {
+                if let Err(e) = handle_connection(stream, registry, instructions, skills).await {
                     tracing::debug!("strands-claude-mcp bridge: connection error: {e}");
                 }
             });
@@ -113,6 +120,7 @@ async fn handle_connection(
     stream: tokio::net::TcpStream,
     registry: ToolRegistry,
     instructions: Option<Arc<str>>,
+    skills: Arc<[SkillDoc]>,
 ) -> std::io::Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut lines = BufReader::new(reader).lines();
@@ -127,6 +135,7 @@ async fn handle_connection(
             Ok(BridgeRequest::Instructions) => {
                 json!({ "result": instructions.as_deref().unwrap_or("") })
             }
+            Ok(BridgeRequest::Skills) => json!({ "result": &*skills }),
             Ok(BridgeRequest::CallTool { params, caller }) => {
                 let result = registry
                     .invoke(&params.name, params.arguments, caller)
@@ -153,6 +162,7 @@ pub struct BridgeBuilder {
     port: Option<u16>,
     tools: HashMap<String, Arc<dyn Tool>>,
     instructions: Option<Arc<str>>,
+    skills: Vec<SkillDoc>,
 }
 
 impl BridgeBuilder {
@@ -162,7 +172,23 @@ impl BridgeBuilder {
             port: None,
             tools: HashMap::new(),
             instructions: None,
+            skills: Vec::new(),
         }
+    }
+
+    /// Serve a skill over MCP. Parse it with [`SkillDoc::parse`], which is
+    /// where a missing `name` or `description` is caught.
+    ///
+    /// Hosts that speak `io.modelcontextprotocol/skills` list it with the
+    /// rest of the server and load its body when a task matches its
+    /// description, so it needs no install step on the user's machine.
+    ///
+    /// A second skill with the same name replaces the first: two entries at
+    /// one URI would be a manifest no host can verify.
+    pub fn skill(mut self, doc: SkillDoc) -> Self {
+        self.skills.retain(|s| s.uri != doc.uri);
+        self.skills.push(doc);
+        self
     }
 
     /// Server-level guidance surfaced in the MCP `initialize` result.
@@ -216,6 +242,7 @@ impl BridgeBuilder {
                 tools: Arc::new(self.tools),
             },
             instructions: self.instructions,
+            skills: self.skills.into(),
         }
     }
 }

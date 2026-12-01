@@ -35,13 +35,26 @@ use strands_core::tool::{Tool, ToolContext};
 
 pub mod bridge;
 pub mod install;
+pub mod skills;
 
 pub use bridge::Bridge;
 pub use install::{find_shim_binary, install, uninstall};
+pub use skills::{SkillDoc, SKILLS_EXTENSION};
 
-/// MCP protocol version we speak. Stable subset — initialize, tools/list,
-/// tools/call.
-pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+/// The MCP revision the shim speaks natively: the stateless one, where every
+/// request carries its version and client capabilities in `_meta` and there
+/// is no `initialize` handshake.
+pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
+
+/// Handshake-era revisions still answered through `initialize`, newest first.
+///
+/// Kept because most agent CLIs on a user's machine still open with
+/// `initialize`, and a server that only speaks the new revision is simply
+/// absent for them. The shim's surface (tools, resources, instructions) means
+/// the same thing in all of these, so serving them costs a version check and
+/// nothing else.
+pub const LEGACY_PROTOCOL_VERSIONS: &[&str] =
+    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Hash a server name to a deterministic port in the dynamic range.
 /// FNV-1a over the bytes; mod into 49152..65535 (IANA dynamic).
@@ -139,6 +152,12 @@ pub enum BridgeRequest {
     /// Reaches every connecting session before any tool is loaded, which
     /// makes it the only place to say *when* to reach for these tools.
     Instructions,
+    /// Skills served over MCP: manifest and text of each `SKILL.md`.
+    ///
+    /// Fetched per request rather than baked into the shim, for the same
+    /// reason as instructions: the host can ship a new skill without the
+    /// registration, or the shim binary, changing.
+    Skills,
     CallTool {
         params: CallToolParams,
         /// Stamped by [`BridgeClient::call`], not by the caller.
@@ -244,9 +263,14 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
+    /// Sorted by name. Hosts cache the tool list (and the prompt it becomes),
+    /// and `HashMap` order differs between processes, so an unsorted list
+    /// reads as a changed one on every app launch.
     pub fn descriptors(&self) -> Vec<ToolDescriptor> {
-        self.tools
-            .iter()
+        let mut entries: Vec<_> = self.tools.iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        entries
+            .into_iter()
             .map(|(name, t)| {
                 let spec = t.spec();
                 ToolDescriptor {
